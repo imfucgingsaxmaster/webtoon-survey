@@ -1,0 +1,96 @@
+{
+  "files": {
+    "app.py": {
+      "bytes": 30282,
+      "sha256": "2af8c6114e52ce8055e4b295b6adfa0902ec544ca6da47d36c0e77beac07aa41"
+    },
+    "catalog_latest.json": {
+      "bytes": 2098538,
+      "sha256": "87858ff7d20cac9bbd601a61719dcd4980ba4a954a4c12be89349a0b2a8740a9"
+    },
+    "catalog_ui.py": {
+      "bytes": 5561,
+      "sha256": "417e507803c23d37c99c7411871731432ac2b8e7adc853eef78141bffb81d4b8"
+    },
+    "collection_policy.py": {
+      "bytes": 1282,
+      "sha256": "13b8c2d7c9a9eca1e441c8e5bd2dc50e956bbee104921137e9f7b7e3daa29e4d"
+    },
+    "dashboard_data.py": {
+      "bytes": 2359,
+      "sha256": "0830a5c8d9e7c1c255cd480be4899d9d59c1ae96ca5f50336c7a38aa1469b997"
+    },
+    "dashboard_views.py": {
+      "bytes": 2194,
+      "sha256": "55fb173402a20ab4200a03d1d0a60b4e4f0b2412deec285d95a0d3150b9f9aeb"
+    },
+    "detail_seeds.json": {
+      "bytes": 280535,
+      "sha256": "a19f3238d785ba3fc439ad9bb09b3f3cd87b9191ce32d2b901e0224ef9f272a8"
+    },
+    "history_index.json.gz": {
+      "bytes": 1382763,
+      "sha256": "b4bb699f20fa4e2654a7a96f099c74deb30b738fa25daa18b0ffaef925cbe296"
+    },
+    "history_index.py": {
+      "bytes": 5632,
+      "sha256": "12e60de3dc0dfdc7f54aaec8a04f8e5615ff484b98c4acfb3a941ac2d6d9cb38"
+    },
+    "live_data.py": {
+      "bytes": 20787,
+      "sha256": "4546f01ca4a1c1f7ecc3e83de68c5f598ffab83e9c169472315650c61ac57450"
+    },
+    "metadata.py": {
+      "bytes": 23191,
+      "sha256": "a9c338c1533daa879aea42d65b7db45db39f6149abea0bc09f220abbd5e103ed"
+    },
+    "metadata_latest.json": {
+      "bytes": 12822002,
+      "sha256": "577e0194bb87e823bf0d71973986e7dfeb0c66c8823af334ed76dd2a15f71915"
+    },
+    "notion_export.py": {
+      "bytes": 6250,
+      "sha256": "bd6f3c86b435eb9c6b8a4b6579ba0454e49ca24551e306bdd8f0f55fb0ac24c3"
+    },
+    "publishers.py": {
+      "bytes": 2432,
+      "sha256": "0c3ff9fb74eb02dbf881ec7a93361ed2be6498d4625eab6f6aad437003ef2521"
+    },
+    "radar.py": {
+      "bytes": 29866,
+      "sha256": "87173b665b78b584cdb33eca5131caf18001ce944aa590287af070b3b7942272"
+    },
+    "ranking_ui.py": {
+      "bytes": 7152,
+      "sha256": "86d71411983a24bd5d743a03f4cb0156364d3bc591655bef6b1a4d24b46f1380"
+    },
+    "rankings.py": {
+      "bytes": 6699,
+      "sha256": "8a5dfced4ad1a7c96f539ff3fc0636ec39d60d237586e33559c351ee3b1c3fdb"
+    },
+    "refresh_health.py": {
+      "bytes": 1966,
+      "sha256": "d28a704312df9c583b70d2b902ceecad8a32fec2655c1c436f226be5947dc403"
+    },
+    "requirements.txt": {
+      "bytes": 93,
+      "sha256": "bfada706141db15efc89393065e7e9926700d374e1a7f907f1babbff85f2df99"
+    },
+    "trends.py": {
+      "bytes": 3986,
+      "sha256": "731cd600c1f7c20ec24abd3688371b43e66a3d48d6bea48748582b4d1b244e7c"
+    },
+    "work_profiles.py": {
+      "bytes": 3603,
+      "sha256": "1db5affd9e5acb79d32f332c0fa3db02713be0228efb805831a0f19147e38998"
+    },
+    "works.py": {
+      "bytes": 18330,
+      "sha256": "5fc95d2c6c911af6456eb35357b838e2ff09ffe1aa5fe3b218fb4b4124a566c5"
+    }
+  },
+  "kind": "webtoon-radar-dashboard",
+  "schema_version": 1,
+  "source_commit": "8f26f47f5c9c40ef8a2e3c6f7eea5d89cfe3b66c",
+  "target_ref": "refs/heads/dashboard-runtime"
+}
