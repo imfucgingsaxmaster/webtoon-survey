@@ -1,5 +1,9 @@
 {
   "files": {
+    ".streamlit/config.toml": {
+      "bytes": 279,
+      "sha256": "5670075c6635cb3a9e79c63e728f7883cfeb14d73874c753f0d7a7fbefe9ef1f"
+    },
     "app.py": {
       "bytes": 30282,
       "sha256": "2af8c6114e52ce8055e4b295b6adfa0902ec544ca6da47d36c0e77beac07aa41"
@@ -91,6 +95,6 @@
   },
   "kind": "webtoon-radar-dashboard",
   "schema_version": 1,
-  "source_commit": "8f26f47f5c9c40ef8a2e3c6f7eea5d89cfe3b66c",
+  "source_commit": "45039d27bd0b0222dc29dc131165fe60423f44c2",
   "target_ref": "refs/heads/dashboard-runtime"
 }
