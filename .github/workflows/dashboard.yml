@@ -1,0 +1,35 @@
+name: Publish lightweight dashboard
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['*.py', 'requirements.txt', '.streamlit/**', '.github/workflows/dashboard.yml']
+permissions:
+  contents: write
+concurrency:
+  group: dashboard-runtime-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Read the exact code revision without raw archives
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github
+            .streamlit
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the runtime-only publisher with local fixtures
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -p 'test*.py' -q
+      - name: Publish the independent dashboard runtime branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python dashboard_release.py --source . --revision "$GITHUB_SHA" --publish

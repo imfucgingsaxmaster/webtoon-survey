@@ -1,7 +1,9 @@
 name: Daily Webtoon Radar
 on:
   schedule:
-    - cron: '17 0 * * *' # Every day 09:17 Asia/Seoul
+    # Best-effort hourly opportunities from 09:17 through 23:17 KST.
+    # A completed daily cycle is skipped; partial work resumes its boundary.
+    - cron: '17 0-14 * * *'
   workflow_dispatch:
     inputs:
       refresh_since:
@@ -15,10 +17,13 @@ permissions:
   contents: write
 jobs:
   validate:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -29,53 +34,75 @@ jobs:
           python -m py_compile app.py
           python -m unittest discover -p 'test*.py' -v
   analyze:
-    needs: validate
     if: github.event_name != 'push'
     concurrency:
       group: webtoon-radar
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      RADAR_PUBLISH_INTERVAL_SECONDS: '900'
     steps:
-      - uses: actions/checkout@v4
+      - name: Read scheduling state without historical archives
+        uses: actions/checkout@v4
         with:
           ref: main
+          sparse-checkout: .github
+      - name: Decide whether this daily cycle needs collection
+        id: plan
+        env:
+          REQUESTED_REFRESH_SINCE: ${{ inputs.refresh_since }}
+        run: python refresh_schedule.py plan --refresh-since "$REQUESTED_REFRESH_SINCE"
+      - name: Keep a completed daily cycle unchanged
+        if: steps.plan.outputs.run != 'true'
+        run: echo 'This daily cycle is already complete; no collection or sign-in was attempted.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore preserved source archives only for a due refresh
+        if: steps.plan.outputs.run == 'true'
+        run: git sparse-checkout disable
       - uses: actions/setup-python@v5
+        if: steps.plan.outputs.run == 'true'
         with:
           python-version: '3.12'
           cache: pip
-      - run: pip install -r requirements.txt
-      - name: Install Korean font
-        run: sudo apt-get update -qq && sudo apt-get install -y fonts-nanum
-      - name: Set one observation boundary for the entire refresh
-        env:
-          REQUESTED_REFRESH_SINCE: ${{ inputs.refresh_since }}
+      - name: Install and validate the collector
+        if: steps.plan.outputs.run == 'true'
         run: |
-          python - <<'PY'
-          import os
-          from datetime import datetime, timezone
-          from metadata import refresh_boundary
-          now = datetime.now(timezone.utc)
-          requested = os.environ.get('REQUESTED_REFRESH_SINCE', '').strip()
-          start = refresh_boundary(requested) if requested else now
-          if start > now:
-              raise ValueError('Refresh start cannot be in the future')
-          with open(os.environ['GITHUB_ENV'], 'a') as out:
-              out.write('RADAR_REFRESH_SINCE=' + start.isoformat(timespec='seconds') + '\n')
-          PY
+          pip install -r requirements.txt
+          python -m unittest discover -p 'test*.py' -v
+      - name: Install Korean font
+        if: steps.plan.outputs.run == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y fonts-nanum
+      - name: Restore the public SQLite export cache
+        if: steps.plan.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: outputs/catalogue.sqlite
+          key: ${{ runner.os }}-radar-sqlite-v1-${{ github.run_id }}
+          restore-keys: ${{ runner.os }}-radar-sqlite-v1-
+      - name: Preserve historical SQLite rows before collecting new values
+        if: steps.plan.outputs.run == 'true'
+        run: python -c "from radar import export_history; export_history('.', 'outputs/catalogue.sqlite')"
+      - name: Record one boundary for this refresh or resumed refresh
+        id: started
+        if: steps.plan.outputs.run == 'true'
+        env:
+          PLANNED_REFRESH_SINCE: ${{ steps.plan.outputs.refresh_since }}
+        run: |
+          echo "RADAR_REFRESH_SINCE=$PLANNED_REFRESH_SINCE" >> "$GITHUB_ENV"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python refresh_schedule.py begin --refresh-since "$PLANNED_REFRESH_SINCE"
+          python -c "from data_publish import publish_data; publish_data('.', 'data: record daily refresh start', force=True)"
       - name: Refresh ongoing catalogue and preserve completed archive
         id: catalogue
-        run: python radar.py
+        if: steps.plan.outputs.run == 'true'
+        run: python radar.py --catalogue-only
       - name: Fill missing publishers without changing completed metrics
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python publisher_enrichment.py --batch-size 100 --publish
+        if: steps.plan.outputs.run == 'true'
+        run: python publisher_enrichment.py --batch-size 100 --publish
       - name: Collect public title metrics and genres
+        if: steps.plan.outputs.run == 'true'
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Publish each checkpoint so dashboards do not wait for the full run.
           for batch in $(seq 1 30); do
             python metadata.py --webtoon-limit 200 --series-limit 0 --refresh-since "$RADAR_REFRESH_SINCE"
             python history_index.py
@@ -85,45 +112,48 @@ jobs:
           done
           if [ "$state" != "complete" ]; then echo 'Full catalogue detail collection did not complete'; exit 1; fi
       - name: Resolve public Webtoon to Series links
+        if: steps.plan.outputs.run == 'true'
         run: python series_links.py --all --limit 50 --publish --refresh-since "$RADAR_REFRESH_SINCE"
       - name: Refresh other discovered Series titles
-        # Linked titles already have fresh metrics; avoid fetching them twice.
+        if: steps.plan.outputs.run == 'true'
         run: python metadata.py --webtoon-limit 0 --refresh-since "$RADAR_REFRESH_SINCE"
       - name: Verify actual observations belong to this refresh
+        if: steps.plan.outputs.run == 'true'
         run: python verify_refresh.py --refresh-since "$RADAR_REFRESH_SINCE"
       - name: Refresh descriptions and episode totals for ongoing works
+        if: steps.plan.outputs.run == 'true'
         run: python profile_collection.py --refresh --publish --refresh-since "$RADAR_REFRESH_SINCE"
       - name: Export catalogue and searchable metrics
+        id: exports
         if: always() && steps.catalogue.outcome == 'success'
         run: |
           python history_index.py
           python radar.py --offline
           python notion_export.py
-      - name: Preserve catalogue history
-        if: always() && steps.catalogue.outcome == 'success'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python -c "from data_publish import publish_data; publish_data('.', 'data: update catalogue and public title metrics')"
+      - name: Save the reusable public SQLite export
+        if: always() && steps.exports.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: outputs/catalogue.sqlite
+          key: ${{ runner.os }}-radar-sqlite-v1-${{ github.run_id }}
       - name: Save Excel, summary and SQLite
-        if: always()
+        if: always() && steps.catalogue.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: webtoon-radar-${{ github.run_number }}
           path: outputs/
           if-no-files-found: warn
           retention-days: 90
+      - name: Preserve final state and every pending checkpoint
+        if: always() && steps.started.outcome == 'success'
+        env:
+          REFRESH_RESULT: ${{ job.status }}
+        run: |
+          python refresh_schedule.py finish --result "$REFRESH_RESULT"
+          python -c "from data_publish import publish_data; publish_data('.', 'data: finalize daily refresh', force=True)"
       - name: Run summary
         if: always() && steps.catalogue.outcome == 'success'
         run: |
-          echo '### Webtoon Radar public catalogue' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Real public metadata only. Research PDFs are not data inputs.' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Webtoon Radar daily refresh' >> "$GITHUB_STEP_SUMMARY"
+          cat refresh_status.json >> "$GITHUB_STEP_SUMMARY"
           cat outputs/summary.json >> "$GITHUB_STEP_SUMMARY"
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          data = json.load(open('metadata_latest.json'))
-          print('\n### Actual observation checks\n')
-          print('```json')
-          print(json.dumps({k: data.get('runs', {}).get(k, {}) for k in ('weekly_verification', 'profiles')}, ensure_ascii=False, indent=2))
-          print('```')
-          PY
