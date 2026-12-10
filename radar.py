@@ -294,25 +294,36 @@ def _read_archive(path):
         return json.load(source)
 
 
+def _tracked_history_files(root):
+    """Read this revision's archive inventory without hydrating sparse files.
+
+    Chart indexed_files is a cumulative processing ledger, not an inventory:
+    it also retains local observations whose original files were never published.
+    A directory without Git metadata has no authoritative required-file list;
+    it exports the supplied raw archives, as the original offline exporter did.
+    """
+    if not (root / '.git').exists():
+        return None
+    import subprocess
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(root), 'ls-tree', '-r', '-z', '--name-only', 'HEAD', '--',
+             'history', 'metadata_history'],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError('Cannot verify the Git archive inventory before SQLite export') from exc
+    return [name for name in result.stdout.decode('utf-8').split('\0')
+            if name.endswith('.json.gz') and name.startswith(('history/', 'metadata_history/'))]
+
+
 def _require_full_export_history(root):
-    """The compact chart index cannot reconstruct historical SQLite payloads."""
-    index = root / 'history_index.json.gz'
-    if not index.exists():
-        return
-    expected = _read_archive(index).get('indexed_files', {})
-    missing = []
-    for name in expected:
-        relative = Path(name)
-        if relative.parts and relative.parts[0] in ('history', 'metadata_history'):
-            if relative.is_absolute() or '..' in relative.parts:
-                raise ValueError('Invalid archive path in history index')
-            if not (root / relative).is_file():
-                missing.append(name)
+    """Reject missing tracked originals, never cumulative index-only references."""
+    expected = _tracked_history_files(root)
+    missing = [name for name in (expected or []) if not (root / name).is_file()]
     if missing:
         raise RuntimeError(
-            f'SQLite export requires the full archive checkout ({len(missing)} missing files). '
-            'Restore history/ and metadata_history/ before exporting; '
-            'the chart index does not contain historical genres, sources or payloads.'
+            f'SQLite export requires the full archive checkout ({len(missing)} missing tracked files). '
+            'Restore history/ and metadata_history/ before exporting.'
         )
 
 

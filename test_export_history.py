@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -149,11 +150,55 @@ class ExportHistoryTests(unittest.TestCase):
             radar.export_history(self.root, self.db)
         self.assertEqual(self.rows(self.db, 'export_archive_ledger'), [])
 
-    def test_compact_index_cannot_silently_replace_missing_original_payloads(self):
-        self.write('history_index.json.gz', {'indexed_files': {'metadata_history/missing.json.gz': 100},
-                                           'sources': {'webtoon:1': {'interest': [['2026-12-01T00:00:00Z', 100, '100', False]]}}})
-        with self.assertRaisesRegex(RuntimeError, 'full archive checkout'):
-            radar.export_history(self.root, self.db)
+    def test_missing_tracked_archive_is_rejected_even_if_not_in_chart_index(self):
+        self.write('history_index.json.gz', {'indexed_files': {}, 'sources': {}})
+        with patch.object(radar, '_tracked_history_files', return_value=['metadata_history/tracked.json.gz']):
+            with self.assertRaisesRegex(RuntimeError, 'full archive checkout.*1 missing tracked'):
+                radar.export_history(self.root, self.db)
+        self.assertFalse(self.db.exists())
+
+    def test_published_archives_export_despite_48_unpublished_index_references(self):
+        # Representative real production filenames: published raw snapshots and
+        # older local-only entries coexist in the cumulative chart index.
+        published = ['history/2026-10-15T221710Z.json.gz', 'metadata_history/2026-12-10T160000Z.json.gz']
+        self.write(published[0], self.snapshot('01'))
+        self.write(published[1], self.cache(self.row()))
+        local_only = ['history/2026-10-15T221040Z.json.gz', 'metadata_history/2026-10-15T225209Z.json.gz']
+        local_only += [f'metadata_history/old-local-{i:02d}.json.gz' for i in range(46)]
+        ledger = {name: 100 for name in [*published, *local_only]}
+        index = self.write('history_index.json.gz', {'indexed_files': ledger, 'sources': {
+            'series:999': {'downloads': [['2026-10-15T00:00:00Z', 999, '999', False]]}}})
+        original_index = index.read_bytes()
+        with patch.object(radar, '_tracked_history_files', return_value=published):
+            result = radar.export_history(self.root, self.db)
+        self.assertEqual(result['archives_imported'], 2)
+        self.assertEqual(len(self.rows(self.db, 'title_metrics')), 1)
+        self.assertEqual(index.read_bytes(), original_index)
+        self.assertEqual(len(self.rows(self.db, 'export_archive_ledger')), 2)
+
+    def test_non_git_directory_exports_supplied_originals_without_fabricating_index_rows(self):
+        self.write('metadata_history/available.json.gz', self.cache(self.row()))
+        self.write('history_index.json.gz', {'indexed_files': {'metadata_history/unpublished.json.gz': 100},
+                                           'sources': {'series:99': {'downloads': [['2026-12-01T00:00:00Z', 100, '100', False]]}}})
+        with patch('subprocess.run', side_effect=AssertionError('no Git directory')):
+            result = radar.export_history(self.root, self.db)
+        self.assertEqual(result['metric_rows_added'], 1)
+        self.assertEqual(len(self.rows(self.db, 'title_metrics')), 1)
+
+    def test_git_inventory_uses_committed_tree_not_sparse_worktree_or_chart_ledger(self):
+        (self.root / '.git').mkdir()
+        inventory = b'history/published.json.gz\0metadata_history/published.json.gz\0history/README.md\0'
+        with patch('subprocess.run', return_value=SimpleNamespace(stdout=inventory)) as command:
+            self.assertEqual(radar._tracked_history_files(self.root),
+                             ['history/published.json.gz', 'metadata_history/published.json.gz'])
+        self.assertEqual(command.call_args.args[0][3:],
+                         ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', 'history', 'metadata_history'])
+
+    def test_git_inventory_failure_does_not_silently_export_a_partial_checkout(self):
+        (self.root / '.git').mkdir()
+        with patch('subprocess.run', side_effect=OSError('Git unavailable')):
+            with self.assertRaisesRegex(RuntimeError, 'Cannot verify the Git archive inventory'):
+                radar.export_history(self.root, self.db)
         self.assertFalse(self.db.exists())
 
     def test_dropped_metrics_table_invalidates_its_archive_ledger(self):
