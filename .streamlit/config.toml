@@ -1,0 +1,7 @@
+[server]
+# Runtime views use the compact history index. Never watch the large raw
+# archive folders or local export/cache files for source-code changes.
+folderWatchBlacklist = ["history", "metadata_history", ".radar_cache", "outputs", ".git"]
+
+[browser]
+gatherUsageStats = false
