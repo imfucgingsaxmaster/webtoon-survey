@@ -53,6 +53,17 @@ jobs:
         env:
           REQUESTED_REFRESH_SINCE: ${{ inputs.refresh_since }}
         run: python refresh_schedule.py plan --refresh-since "$REQUESTED_REFRESH_SINCE"
+      - name: Record one boundary for this refresh or resumed refresh
+        id: started
+        if: steps.plan.outputs.run == 'true'
+        env:
+          PLANNED_REFRESH_SINCE: ${{ steps.plan.outputs.refresh_since }}
+        run: |
+          echo "RADAR_REFRESH_SINCE=$PLANNED_REFRESH_SINCE" >> "$GITHUB_ENV"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python refresh_schedule.py begin --refresh-since "$PLANNED_REFRESH_SINCE"
+          python -c "from data_publish import publish_data; publish_data('.', 'data: record daily refresh start', force=True)"
       - name: Keep a completed daily cycle unchanged
         if: steps.plan.outputs.run != 'true'
         run: echo 'This daily cycle is already complete; no collection or sign-in was attempted.' >> "$GITHUB_STEP_SUMMARY"
@@ -82,17 +93,6 @@ jobs:
       - name: Preserve historical SQLite rows before collecting new values
         if: steps.plan.outputs.run == 'true'
         run: python -c "from radar import export_history; export_history('.', 'outputs/catalogue.sqlite')"
-      - name: Record one boundary for this refresh or resumed refresh
-        id: started
-        if: steps.plan.outputs.run == 'true'
-        env:
-          PLANNED_REFRESH_SINCE: ${{ steps.plan.outputs.refresh_since }}
-        run: |
-          echo "RADAR_REFRESH_SINCE=$PLANNED_REFRESH_SINCE" >> "$GITHUB_ENV"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python refresh_schedule.py begin --refresh-since "$PLANNED_REFRESH_SINCE"
-          python -c "from data_publish import publish_data; publish_data('.', 'data: record daily refresh start', force=True)"
       - name: Refresh ongoing catalogue and preserve completed archive
         id: catalogue
         if: steps.plan.outputs.run == 'true'
