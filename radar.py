@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -277,6 +277,104 @@ def ingest(snapshot, db):
     return True
 
 
+EXPORT_HISTORY_VERSION = 1
+
+
+def _archive_digest(path):
+    """Hash compressed bytes without decompressing a previously exported archive."""
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_archive(path):
+    with gzip.open(path, 'rt', encoding='utf-8') as source:
+        return json.load(source)
+
+
+def _require_full_export_history(root):
+    """The compact chart index cannot reconstruct historical SQLite payloads."""
+    index = root / 'history_index.json.gz'
+    if not index.exists():
+        return
+    expected = _read_archive(index).get('indexed_files', {})
+    missing = []
+    for name in expected:
+        relative = Path(name)
+        if relative.parts and relative.parts[0] in ('history', 'metadata_history'):
+            if relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('Invalid archive path in history index')
+            if not (root / relative).is_file():
+                missing.append(name)
+    if missing:
+        raise RuntimeError(
+            f'SQLite export requires the full archive checkout ({len(missing)} missing files). '
+            'Restore history/ and metadata_history/ before exporting; '
+            'the chart index does not contain historical genres, sources or payloads.'
+        )
+
+
+def export_history(root, db):
+    """Incrementally import exact archive records, retaining the original SQLite schema.
+
+    A cached database may skip an archive only after its compressed content hash
+    matches a completed import. New databases still read every original archive.
+    Rows keep INSERT OR IGNORE's original first-observation precedence, including
+    the complete source payload. Repeated full snapshots need not serialize the
+    same row thousands of times. Raw archives are never changed or removed.
+    """
+    from metadata import export_metadata
+    root, db = Path(root), Path(db)
+    _require_full_export_history(root)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db)) as con, con:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        con.execute('''CREATE TABLE IF NOT EXISTS export_archive_ledger(
+            path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL,
+            exporter_version INTEGER NOT NULL)''')
+        for folder, table in (('history', 'catalogue_snapshots'), ('metadata_history', 'title_metrics')):
+            if table not in tables:
+                con.execute('DELETE FROM export_archive_ledger WHERE path LIKE ?', (folder + '/%',))
+        ledger = {r[0]: (r[1], r[2], r[3]) for r in con.execute('SELECT * FROM export_archive_ledger')}
+    export_metadata({}, db)  # Keep the existing table definition in one place.
+    known = None  # A fully reused archive set does not need to scan SQLite rows.
+    stats = {'archives_imported': 0, 'archives_reused': 0, 'metric_rows_added': 0}
+    for folder in ('history', 'metadata_history'):
+        for path in sorted((root / folder).glob('*.json.gz')):
+            relative = path.relative_to(root).as_posix()
+            fingerprint = (_archive_digest(path), path.stat().st_size, EXPORT_HISTORY_VERSION)
+            if ledger.get(relative) == fingerprint:
+                stats['archives_reused'] += 1
+                continue
+            archive = _read_archive(path)
+            if folder == 'history':
+                ingest(archive, db)
+            else:
+                if known is None:
+                    with closing(sqlite3.connect(db)) as con:
+                        known = set(con.execute('SELECT platform,title_id,observed_at FROM title_metrics'))
+                delta = {'webtoon': {}, 'series': {}}
+                added = set()
+                for platform in delta:
+                    for ident, row in archive.get(platform, {}).items():
+                        key = (row['platform'], row['title_id'], row['observed_at'])
+                        if key not in known and key not in added:
+                            delta[platform][ident] = row
+                            added.add(key)
+                export_metadata(delta, db)
+                known.update(added)
+                stats['metric_rows_added'] += len(added)
+            # Mark only after the data transaction committed. An interruption
+            # before this commit safely replays the idempotent import next time.
+            with closing(sqlite3.connect(db)) as con, con:
+                con.execute('INSERT OR REPLACE INTO export_archive_ledger VALUES(?,?,?,?)',
+                            (relative, *fingerprint))
+            stats['archives_imported'] += 1
+    return stats
+
+
 def flattened(snapshot):
     groups = {}
     for m in snapshot['memberships']:
@@ -386,7 +484,7 @@ def export_pdf(snapshot, path, changes, metadata=None):
     c.save()
 
 
-def run(offline=False, root=ROOT):
+def run(offline=False, root=ROOT, catalogue_only=False):
     root=Path(root); output=root/'outputs'; output.mkdir(exist_ok=True)
     latest=root/'catalog_latest.json'; history=root/'history'; history.mkdir(exist_ok=True)
     if offline:
@@ -394,22 +492,27 @@ def run(offline=False, root=ROOT):
     else:
         snapshot=collect_active_catalogue(PublicClient(),json.loads(latest.read_text(encoding='utf-8'))) if latest.exists() else collect(PublicClient())
     validate_snapshot(snapshot)
-    previous=None
-    db=output/'catalogue.sqlite'
-    for file in sorted(history.glob('*.json.gz')):
-        old=json.loads(gzip.decompress(file.read_bytes()).decode())
-        ingest(old,db)
-        if old['observed_at']<snapshot['observed_at'] and (previous is None or old['observed_at']>previous['observed_at']): previous=old
-    ingest(snapshot,db)
-    changes=compare(snapshot,previous)
     encoded=json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode()
     if not offline:
         temp=latest.with_suffix('.tmp');temp.write_bytes(encoded);temp.replace(latest)
         (history/(snapshot['snapshot_id']+'.json.gz')).write_bytes(gzip.compress(encoded,mtime=0))
+    if catalogue_only:
+        print(json.dumps({'observed_at':snapshot['observed_at'], 'unique_titles':len(snapshot['titles']),
+                          'export':'deferred until detail collection completes'}, ensure_ascii=False), flush=True)
+        return snapshot
+    db=output/'catalogue.sqlite'
+    history_export=export_history(root,db)
+    ingest(snapshot,db)
+    with connect(db) as con:
+        previous_row=con.execute('SELECT payload FROM catalogue_snapshots WHERE observed_at < ? ORDER BY observed_at DESC LIMIT 1',
+                                 (snapshot['observed_at'],)).fetchone()
+    previous=json.loads(previous_row['payload']) if previous_row else None
+    changes=compare(snapshot,previous)
     summary={'observed_at':snapshot['observed_at'],'unique_titles':len(snapshot['titles']),
              'list_entries':len(snapshot['memberships']),'status_counts':dict(Counter(t['status'] for t in snapshot['titles'])),
              'coverage':snapshot['coverage'],'series_status':snapshot['series_status'],
-             'baseline':changes['baseline'],'added':len(changes['added']),'removed':len(changes['removed'])}
+             'baseline':changes['baseline'],'added':len(changes['added']),'removed':len(changes['removed']),
+             'history_export':history_export}
     from metadata import export_metadata
     from live_data import load_live_metadata
     from works import build_works, export_works_excel
@@ -417,8 +520,6 @@ def run(offline=False, root=ROOT):
     summary['detail_coverage']={key:len(metadata.get(key,{})) for key in ('webtoon','series')}
     summary['detail_runs']=metadata.get('runs',{})
     summary['series_status']='공개 홈·일간 TOP100·이전 발견 작품. 전체 카탈로그 아님.'
-    for file in sorted((root/'metadata_history').glob('*.json.gz')):
-        export_metadata(json.loads(gzip.decompress(file.read_bytes()).decode()),db)
     export_metadata(metadata,db)
     (output/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
     (output/'changes.json').write_text(json.dumps(changes,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -432,5 +533,6 @@ def run(offline=False, root=ROOT):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--offline',action='store_true',help='Analyze an existing live catalogue snapshot without network access')
+    parser.add_argument('--catalogue-only',action='store_true',help='Save the refreshed catalogue; defer SQLite, Excel and PDF exports until detail collection finishes')
     args=parser.parse_args()
-    run(offline=args.offline)
+    run(offline=args.offline,catalogue_only=args.catalogue_only)

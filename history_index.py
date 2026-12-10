@@ -3,21 +3,42 @@ import argparse
 import gzip
 import hashlib
 import json
+import logging
+import zlib
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 from radar import ROOT, utcnow
 
 NAME='history_index.json.gz'
+_read_lock=RLock()
+_logger=logging.getLogger(__name__)
 
 @lru_cache(maxsize=2)
 def _read_index(path,version):
-    return json.loads(gzip.decompress(Path(path).read_bytes()))
+    try:
+        # Read directly from gzip so compressed bytes and a second decompressed
+        # byte buffer are not retained alongside the decoded JSON object.
+        with gzip.open(path,'rt',encoding='utf-8') as stream:value=json.load(stream)
+        if not isinstance(value,dict) or value.get('schema_version')!=1 or not isinstance(value.get('sources'),dict):
+            raise ValueError('Invalid history schema')
+        if any(not isinstance(metrics,dict) or any(not isinstance(points,list) for points in metrics.values())
+               for metrics in value['sources'].values()):raise ValueError('Invalid history sources')
+        return value
+    except (OSError,ValueError,EOFError,zlib.error) as exc:
+        # Cache failure for this file version too; retry when the file changes.
+        # The current catalogue remains usable while an index is being repaired.
+        _logger.warning('History index unavailable (%s)',type(exc).__name__)
+        return None
 
 def load_index(root=ROOT):
-    path=Path(root)/NAME
-    if not path.exists():return None
-    stat=path.stat()
-    return _read_index(str(path),(stat.st_mtime_ns,stat.st_size))
+    path=(Path(root)/NAME).resolve()
+    with _read_lock:
+        try:stat=path.stat()
+        except FileNotFoundError:return None
+        # Replacement identity matters even when size and mtime were preserved.
+        version=(stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size,stat.st_ino)
+        return _read_index(str(path),version)
 
 def build_index(root=ROOT,persist=True):
     root=Path(root);previous=load_index(root) or {'schema_version':1,'sources':{},'indexed_files':{}}

@@ -174,10 +174,10 @@ class LiveDataTests(unittest.TestCase):
             return {'schema_version':1,'webtoon':{'1':older},'series':{}}
         self.assertTrue(live_data.sync_public_observations(self.root,fetcher=fetch)['updated'])
         self.assertFalse(live_data.sync_public_observations(self.root,fetcher=fetch)['updated'])
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
         self.assertEqual(live_data.load_live_metadata(self.root)['webtoon']['1'],self.row)
         self.assertFalse(live_data.sync_public_observations(self.root,force=True,fetcher=fetch)['updated'])
-        self.assertEqual(len(calls),4)
+        self.assertEqual(len(calls),5)
 
     def test_malformed_remote_snapshot_does_not_replace_local(self):
         before=(self.root/'catalog_latest.json').read_bytes()

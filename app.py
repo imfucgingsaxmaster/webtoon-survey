@@ -3,30 +3,30 @@ import io
 import json
 import math
 from html import escape
-import altair as alt
-import pandas as pd
+from datetime import datetime,timezone,timedelta
 import streamlit as st
 from radar import ROOT
-from live_data import series_coverage
+from live_data import series_coverage,data_read_lock
 from works import filter_works,search_text,export_works_excel
 from dashboard_data import dataset,signature,background_sync
 from publishers import publisher_rankings,publisher_key,UNKNOWN
-from notion_export import export_notion
+from dashboard_views import view_model
 from urllib.parse import urlencode
 from catalog_ui import STYLES,card_grid,shelf_works
 from trends import metric_history
 from work_profiles import author_names,works_by_author
-from ranking_ui import show_rankings
 
 st.set_page_config(page_title='Webtoon Radar · 작품 탐색',page_icon='📡',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(STYLES,unsafe_allow_html=True)
 st.markdown('<div class="radar-brand">◉ WEBTOON RADAR<span>작품을 찾고, 변화를 읽다</span></div>',unsafe_allow_html=True)
 
 def korean_time(stamp):
-    return pd.Timestamp(stamp).tz_convert('Asia/Seoul').strftime('%Y.%m.%d %H:%M') if stamp else '아직 관측되지 않음'
+    if not stamp:return '아직 관측되지 않음'
+    try:return datetime.fromisoformat(stamp.replace('Z','+00:00')).astimezone(timezone(timedelta(hours=9))).strftime('%Y.%m.%d %H:%M')
+    except (ValueError,TypeError):return '시각 확인 필요'
 
 def excel_button(rows,label='검색 결과 Excel',key='excel'):
-    version=(signature(),tuple(w['work_id'] for w in rows))
+    version=(loaded_version,tuple(w['work_id'] for w in rows))
     if st.button(label+' 준비',key=key+'_prepare'):
         with st.spinner('엑셀 파일을 만들고 있습니다…'):
             buffer=io.BytesIO();export_works_excel(rows,buffer)
@@ -47,11 +47,15 @@ def number_param(name):
     except ValueError:return 0
 
 if not (ROOT/'catalog_latest.json').exists():st.info('작품 목록을 준비하고 있습니다.');st.stop()
-snapshot,metadata,works=dataset()
+with data_read_lock:
+    snapshot,metadata,works=dataset()
+    loaded_version=signature()
+views=view_model(works,snapshot,metadata)
 selected=st.query_params.get('work','')
-weekly_run=metadata.get('runs',{}).get('webtoon',{})
-if weekly_run.get('refresh_since'):
-    st.caption(f"최근 갱신 시작 {korean_time(weekly_run['refresh_since'])} · 연재·휴재 갱신 / 완결 작품은 마지막 자료 보관")
+from refresh_health import refresh_health
+health=refresh_health(ROOT,metadata)
+st.caption(health['label']+' · 연재·휴재 갱신 / 완결 작품은 마지막 자료 보관')
+if health['warning']:st.warning(health['warning'])
 
 def show_detail(work):
     if st.button('← 랭킹으로' if st.query_params.get('shelf')=='rankings' else '← 검색 화면으로',key='back'):
@@ -125,6 +129,8 @@ def show_detail(work):
     if not points:
         st.info(f'{selected_metric}의 공개 관측값이 아직 없습니다. 값이 확인되면 이곳에 그래프가 나타납니다.')
     else:
+        import pandas as pd
+        import altair as alt
         df=pd.DataFrame(points)
         # Collectors use seconds/+00:00; browser observations use milliseconds/Z.
         # Both are ISO 8601: do not infer one exact format from the first point.
@@ -162,7 +168,7 @@ def show_publishers():
         a,b=st.columns([2,1])
         company_query=a.text_input('제작사 찾기',placeholder='예: REDICE STUDIO, 네이버웹툰')
         order=b.selectbox('제작사 정렬',['다운로드 합계 많은 순','작품 수 많은 순'])
-    ranks=publisher_rankings(works,'works' if order=='작품 수 많은 순' else 'downloads')
+    ranks=views.publishers('works' if order=='작품 수 많은 순' else 'downloads')
     known=[g for g in ranks if g['key']]
     group=next((g for g in ranks if (g['key'] or '__unknown__')==chosen),None)
     if group:
@@ -199,8 +205,15 @@ def show_publishers():
         matching=[(i,g) for i,g in enumerate(known,1) if search_text(company_query) in search_text(g['publisher'])]
         for g in ranks:
             if not g['key'] and (not company_query or search_text(company_query) in search_text(UNKNOWN)):matching.append(('—',g))
+        table_key=(company_query,order)
+        if st.session_state.get('publisher_filter')!=table_key:
+            st.session_state['publisher_filter']=table_key;st.session_state['publisher_page']=1
+        pages=max(1,math.ceil(len(matching)/50))
+        st.session_state['publisher_page']=min(st.session_state.get('publisher_page',1),pages)
+        page=st.number_input('제작사 목록 페이지',min_value=1,max_value=pages,step=1,key='publisher_page')
+        st.caption(f'검색 결과 {len(matching):,}개 · {page} / {pages} 페이지 · 페이지당 50개')
         body=[]
-        for rank,g in matching:
+        for rank,g in matching[(page-1)*50:page*50]:
             url='?'+urlencode({'shelf':'publishers','publisher':g['key'] or '__unknown__','page':0})
             body.append(f'<tr><td>{rank}</td><td><a target="_self" href="{escape(url,quote=True)}">{escape(g["publisher"])}</a></td><td>{g["works"]:,}</td><td>{g["downloads_display"]}</td><td>{g["downloads_known"]:,} / {g["works"]:,}</td><td>{g["finished"]:,}</td></tr>')
         st.markdown('<div class="publisher-table"><table><thead><tr><th>순위</th><th>제작사 · 선택하면 작품 보기</th><th>작품 수</th><th>다운로드 합계</th><th>다운로드 확인</th><th>완결 보관</th></tr></thead><tbody>'+''.join(body)+'</tbody></table></div>',unsafe_allow_html=True)
@@ -239,20 +252,21 @@ def show_search():
     shelf=shelves[labels.index(shelf_label)]
     st.query_params['shelf']=shelf
     if shelf=='publishers':show_publishers();return
-    if shelf=='rankings':show_rankings(works,snapshot);return
-    pool=shelf_works(works,shelf)
+    if shelf=='rankings':
+        from ranking_ui import show_rankings
+        show_rankings(works,snapshot);return
+    pool=views.shelves[shelf]
+    all_genres,all_tags,new_count=views.options[shelf]
     with st.form('search',border=True):
         a,b,c=st.columns([3,1.5,0.7],vertical_alignment='bottom')
         query=a.text_input('작품명·태그',value=st.query_params.get('q',''),placeholder='예: 전지적 독자시점, 호랑이 형님, 신작',key='query')
         author=b.text_input('작가',value=st.query_params.get('author',''),placeholder='작가명으로 검색',key='author')
         submitted=c.form_submit_button('검색',type='primary',use_container_width=True)
         a,b,c=st.columns([2,2,1])
-        all_genres=sorted({g for w in pool for g in w['genres']})
         genres=a.multiselect('장르',all_genres,default=[g for g in read_list('genres') if g in all_genres])
         genre_mode=a.radio('장르 선택 조건',['all','any'],index=1 if st.query_params.get('genre_mode')=='any' else 0,
             format_func=lambda value:'모두 포함 (AND)' if value=='all' else '하나라도 포함 (OR)',horizontal=True,
             help='판타지와 액션을 선택하고 모두 포함으로 검색하면 두 장르가 함께 있는 작품만 표시합니다.')
-        all_tags=sorted({t for w in pool for t in w['tags'] if not t.startswith('장르:')})
         tags=b.multiselect('태그 · 모두 포함',all_tags,default=[t for t in read_list('tags') if t in all_tags])
         new_only=c.checkbox('신작만 보기',value=shelf!='finished' and st.query_params.get('new')=='1',disabled=shelf=='finished',help='네이버웹툰이 공식 신작으로 표시한 작품입니다. 완결 보관함에는 적용하지 않습니다.')
         with st.expander('요일·연재처·숫자 조건'):
@@ -265,17 +279,13 @@ def show_search():
                       'downloads':m2.number_input('다운로드 수 이상',min_value=0,value=number_param('min_downloads'),step=100000),
                       'comments':m3.number_input('댓글 수 이상',min_value=0,value=number_param('min_comments'),step=1000)}
             st.caption('0은 조건을 적용하지 않습니다. 값이 없는 작품은 숫자 조건 검색에서 제외됩니다.')
-    view=filter_works(pool,query,tags,minimums=minimums,venues=venues,genres=genres,genre_mode=genre_mode)
-    if author:view=[w for w in view if search_text(author) in search_text(w['author'])]
-    if new_only:view=[w for w in view if w['is_new']]
-    if day!='전체':
-        ids={m['title_id'] for m in snapshot['memberships'] if m['group']==day};view=[w for w in view if w['webtoon_id'] in ids]
     heading,sortcol=st.columns([3,1],vertical_alignment='bottom')
     heading.subheader('완결 작품' if shelf=='finished' else ('새롭게 시작한 이야기' if new_only else '작품 둘러보기'))
     sorts=['관심 수 높은 순','다운로드 수 높은 순','댓글 수 높은 순','작품명 순']
     sort=sortcol.selectbox('정렬',sorts,index=sorts.index(st.query_params.get('sort',sorts[0])) if st.query_params.get('sort',sorts[0]) in sorts else 0,label_visibility='collapsed')
     sortkey={'관심 수 높은 순':'interest','다운로드 수 높은 순':'downloads','댓글 수 높은 순':'comments','작품명 순':'title'}[sort]
-    view=sorted(view,key=lambda w:w['title'] if sortkey=='title' else (w[sortkey] is None,-(w[sortkey] or 0),w['title']))
+    view=views.search(shelf,query,author,tuple(tags),tuple(genres),genre_mode,tuple(venues),
+                      tuple(minimums.items()),new_only,day,sortkey)
     context={'q':query,'author':author,'shelf':shelf,'new':'1' if new_only else '0','genres':json.dumps(genres,ensure_ascii=False),'tags':json.dumps(tags,ensure_ascii=False)}
     context['genre_mode']=genre_mode
     context.update(day=day,venues=json.dumps(venues,ensure_ascii=False),sort=sort,**{'min_'+k:v for k,v in minimums.items()})
@@ -284,8 +294,8 @@ def show_search():
     if submitted or st.session_state.get('filter_signature',str((context,day,venues,minimums,sort)))!=str((context,day,venues,minimums,sort)):page=0
     st.session_state['filter_signature']=str((context,day,venues,minimums,sort))
     pages=max(1,math.ceil(len(view)/24));page=min(page,pages-1);context['page']=page
-    st.query_params.from_dict(context)
-    st.markdown(f'<div class="radar-summary"><strong>검색 결과 {len(view):,}개</strong><strong>신작 {sum(w["is_new"] for w in pool):,}개</strong>표지를 선택하면 상세 지표와 변화 그래프가 열립니다.</div>',unsafe_allow_html=True)
+    if dict(st.query_params)!={k:str(v) for k,v in context.items()}:st.query_params.from_dict(context)
+    st.markdown(f'<div class="radar-summary"><strong>검색 결과 {len(view):,}개</strong><strong>신작 {new_count:,}개</strong>표지를 선택하면 상세 지표와 변화 그래프가 열립니다.</div>',unsafe_allow_html=True)
     if view:st.markdown(card_grid(view[page*24:(page+1)*24],context),unsafe_allow_html=True)
     else:
         st.info('현재 서가에서 조건에 맞는 작품을 찾지 못했습니다. 완결 작품은 ‘완결 보관함’에서 검색하세요.' if shelf=='ongoing' else '조건에 맞는 완결 작품이 없습니다. 제목이나 필터를 확인해 주세요.')
@@ -308,9 +318,12 @@ else:show_search()
 with st.expander('수집 현황과 자료 안내'):
     known=sum(r['title_id'] in metadata['webtoon'] for r in snapshot['titles'])
     st.write(f"네이버웹툰 {len(snapshot['titles']):,}개 · 상세 확인 {known:,}개 · 시리즈 공개 작품 {len(metadata['series']):,}개")
-    coverage=series_coverage(snapshot,metadata)
+    coverage=views.coverage()
     st.progress(coverage['checked']/max(coverage['total'],1),text=f"연재·휴재 시리즈 연결 조사 {coverage['checked']:,} / {coverage['total']:,}개 · 공식 연결 확인 {coverage['linked']:,}개 · 지표 접근 제한 {coverage['restricted']:,}개")
-    st.caption('목록 관측 '+korean_time(snapshot['observed_at'])+' · 매일 09:17 자동 실행')
+    st.caption('목록 관측 '+korean_time(snapshot['observed_at'])+' · 매일 자동 갱신 · 예약 지연·실패 시 후속 확인으로 재개')
+    account=metadata.get('runs',{}).get('series_account',{})
+    if account.get('state')=='needs_attention':
+        st.caption('계정 보완 수집은 추가 인증이 필요해 대기 중입니다. 공개 수집은 별도로 진행하며, 해당 작품의 기존 값을 유지합니다.')
     for platform,label in [('webtoon','웹툰'),('series','시리즈')]:
         stamps=[r['observed_at'] for r in metadata.get(platform,{}).values() if r.get('observed_at')]
         if stamps:st.caption(f"{label} 상세 지표 실제 관측 범위: {korean_time(min(stamps))} ~ {korean_time(max(stamps))}")
@@ -327,14 +340,17 @@ st.caption('Webtoon Radar · 공개 작품 메타데이터 분석 · 표지와 �
 with st.expander('노션으로 가져오기·공유'):
     st.write('소개 페이지와 작품·제작사 순위 CSV를 함께 내려받습니다. ZIP을 풀어 노션의 가져오기로 추가한 뒤 페이지를 공유할 수 있습니다.')
     if st.button('노션 공유 파일 준비'):
-        st.session_state['notion_file']=(signature(),export_notion(works,snapshot))
+        from notion_export import export_notion
+        st.session_state['notion_file']=(loaded_version,export_notion(works,snapshot))
     ready=st.session_state.get('notion_file')
-    if ready and ready[0]==signature():st.download_button('노션용 ZIP 다운로드',ready[1],'webtoon_radar_notion.zip','application/zip')
+    if ready and ready[0]==loaded_version:st.download_button('노션용 ZIP 다운로드',ready[1],'webtoon_radar_notion.zip','application/zip')
     st.caption('내보낸 시점의 사본입니다. 노션 사본은 자동 갱신되지 않으며 최신 파일은 이곳에서 다시 받을 수 있습니다.')
 
-@st.fragment(run_every='60s')
+@st.fragment(run_every='5s')
 def refresh_status():
     result=background_sync()
-    if result.get('updated'):st.rerun(scope='app')
+    # Every session observes the new generation, even if another session
+    # consumed the background task result first. Network checks stay throttled.
+    if signature()!=loaded_version:st.rerun(scope='app')
     if result.get('state')=='unavailable':st.caption('저장소 연결 지연 · 보관된 자료 표시 중')
 refresh_status()

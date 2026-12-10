@@ -181,8 +181,9 @@ def filter_works(works,query='',tags=(),mode='모두 포함',minimums=None,venue
         if selected and not selected & set(work['venues']):continue
         if selected_genres and not (selected_genres<=set(work['genres']) if genre_mode=='all' else bool(selected_genres & set(work['genres']))):continue
         if wanted and not (wanted<=set(work['tags']) if mode=='모두 포함' else bool(wanted & set(work['tags']))):continue
-        fields=[work['title'],work.get('author',''),work.get('publisher',''),*work['aliases'],*work['tags']]
-        if query and not any(query in search_text(field) for field in fields):continue
+        if query:
+            fields=[work['title'],work.get('author',''),work.get('publisher',''),*work['aliases'],*work['tags']]
+            if not any(query in search_text(field) for field in fields):continue
         if any(work[k] is None or work[k]<v for k,v in (minimums or {}).items() if v>0):continue
         result.append(work)
     return result
@@ -207,7 +208,7 @@ def export_works_excel(works,path):
     for w in works:
         ws.append([w['work_id'],w['title'],' / '.join(w['venues']),w['author'],', '.join(w['genres']),
                    w['interest'],w['downloads'],w['comments'],w['interest_display'],w['downloads_display'],w['comments_display'],
-                   ', '.join(w['tags']),w['collection_state'],w['webtoon_url'],w['series_url'],w['link_basis'],w.get('views'),'신작' if w.get('is_new') else '',w.get('new_basis',''),w.get('publisher',''),' / '.join(w.get('serial_days',[])),w['status'],'완결 보관 · 갱신 제외' if w['status']=='완결' else '매주 갱신',
+                   ', '.join(w['tags']),w['collection_state'],w['webtoon_url'],w['series_url'],w['link_basis'],w.get('views'),'신작' if w.get('is_new') else '',w.get('new_basis',''),w.get('publisher',''),' / '.join(w.get('serial_days',[])),w['status'],'완결 보관 · 갱신 제외' if w['status']=='완결' else '매일 갱신',
                    w.get('estimated_revenue'),'시리즈 다운로드 × 320원 × 0.9',w.get('profile',{}).get('episode_count'),w.get('profile',{}).get('episode_unit',''),w.get('profile',{}).get('source_url',''),w.get('profile',{}).get('description','')])
         for s in w['sources']:
             detail.append([w['work_id'],s['platform'],s['title_id'],s['title'],s.get('author',''),', '.join(s.get('genres',[])),

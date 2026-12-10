@@ -1,13 +1,14 @@
 """Ranking shelf: daily and seven-day changes, with transparent missing data."""
 from html import escape
 from datetime import date
+from functools import lru_cache
 from urllib.parse import urlencode
 
 import pandas as pd
 import streamlit as st
 from history_index import load_index
 from radar import public_cover_url
-from rankings import growth_rankings,local_day,available_dates
+from rankings import local_day,prepare_rankings
 
 def change_label(comparison):
     if comparison['delta'] is None:return '비교 자료 부족'
@@ -38,6 +39,23 @@ def ranking_table(result,limit):
 def local_stamp(stamp):
     return pd.Timestamp(stamp).tz_convert('Asia/Seoul').strftime('%m/%d %H:%M')
 
+CSV_COLUMNS=('순위','작품','지표','기준일','비교 시작 관측','비교 종료 관측','시작값','종료값',
+             '일일 증가량','최근 7일 증가량','선택 기간 증가율(%)','축약 표시값 포함','출처')
+
+@lru_cache(maxsize=8)
+def _csv_bytes(rows):
+    return pd.DataFrame.from_records(rows,columns=CSV_COLUMNS).to_csv(index=False).encode('utf-8-sig')
+
+def ranking_csv(result,metric_label):
+    rows=[]
+    for row in result['rows']:
+        comp=row['comparison'];work=row['work']
+        rows.append((row['rank'],work['title'],metric_label,result['as_of'].isoformat(),
+                     comp['start']['observed_at'],comp['end']['observed_at'],
+                     comp['start']['value'],comp['end']['value'],row['daily']['delta'],
+                     row['weekly']['delta'],comp['growth'],comp['approximate'],row['source'].get('url','')))
+    return _csv_bytes(tuple(rows))
+
 def show_rankings(works,snapshot):
     st.subheader('지금 성장하는 작품')
     st.caption('연재·휴재 작품의 증가량 순위입니다. 같은 작품은 대표 연재처·판본을 한 번만 비교하며, 완결 작품은 제외합니다.')
@@ -48,14 +66,16 @@ def show_rankings(works,snapshot):
     days=1 if period=='일일' else 7;metric='interest' if metric_label=='관심 수 증가량' else 'downloads'
     st.query_params['rank_period']=str(days);st.query_params['rank_metric']=metric
     latest=local_day(snapshot['observed_at']);index=load_index()
-    ready=available_dates(works,index,latest,metric,days)
+    prepared=prepare_rankings(works,index)
+    ready=prepared.available_dates(latest,metric,days)
     choices=['latest']+[d.isoformat() for d in sorted({latest,*ready},reverse=True)]
     requested=st.query_params.get('rank_date','latest')
     selection=st.selectbox('랭킹 기준일',choices,index=choices.index(requested) if requested in choices else 0,
         format_func=lambda d:'최신 집계 가능한 날짜' if d=='latest' else d,key=f'rank_date_{metric}_{days}')
     st.query_params['rank_date']=selection
     as_of=(ready[0] if ready else latest) if selection=='latest' else date.fromisoformat(selection)
-    result=growth_rankings(works,index,as_of,metric,days);result['date_selection']=selection
+    # Date selection belongs to this browser session, not the shared cached result.
+    result={**prepared.growth_rankings(as_of,metric,days),'date_selection':selection}
     st.write(f'**비교 기준: {result["start_day"]:%Y.%m.%d} → {as_of:%Y.%m.%d} · 한국시간**')
     if selection=='latest' and as_of<latest:
         st.info(f'최신 수집일 {latest:%m/%d}에는 비교할 두 날짜의 자료가 부족해, 가장 최근 집계 가능한 {as_of:%m/%d} 기준 순위를 표시합니다. 위에서 기준일을 직접 선택할 수 있습니다.')
@@ -65,16 +85,7 @@ def show_rankings(works,snapshot):
     st.caption('각 날짜의 마지막 실제 관측값을 비교합니다. 수집 시각에 따라 실제 시간 간격은 달라질 수 있으며, 수집 중에는 순위가 바뀝니다. 증가량이 같으면 공동 순위입니다.')
     if result['rows']:
         st.markdown(ranking_table(result,limit),unsafe_allow_html=True)
-        export=[]
-        for row in result['rows']:
-            comp=row['comparison'];work=row['work']
-            export.append({'순위':row['rank'],'작품':work['title'],'지표':metric_label,'기준일':as_of.isoformat(),
-                           '비교 시작 관측':comp['start']['observed_at'],'비교 종료 관측':comp['end']['observed_at'],
-                           '시작값':comp['start']['value'],'종료값':comp['end']['value'],
-                           '일일 증가량':row['daily']['delta'],'최근 7일 증가량':row['weekly']['delta'],
-                           '선택 기간 증가율(%)':comp['growth'],'축약 표시값 포함':comp['approximate'],
-                           '출처':row['source'].get('url','')})
-        st.download_button('현재 랭킹 CSV 다운로드',pd.DataFrame(export).to_csv(index=False).encode('utf-8-sig'),
+        st.download_button('현재 랭킹 CSV 다운로드',ranking_csv(result,metric_label),
                            f'webtoon_ranking_{as_of}_{metric}_{days}d.csv','text/csv')
     else:
         st.info('선택한 두 날짜의 관측값이 모두 있는 작품이 아직 없습니다. 매일 자료가 쌓이면 일일·최근 7일 랭킹에 자동 반영됩니다.')

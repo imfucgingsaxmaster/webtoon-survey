@@ -19,6 +19,7 @@ from collection_policy import active_webtoon_ids,frozen_ids
 
 REPOSITORY='imfucgingsaxmaster/webtoon-survey'
 _lock=threading.RLock()
+data_read_lock=threading.RLock()
 _last_lookup=0.0
 LINK_CHECK_VERSION=3
 
@@ -137,13 +138,23 @@ def sync_public_observations(root=ROOT,force=False,fetcher=public_json):
                 base=f'https://raw.githubusercontent.com/{REPOSITORY}/{sha}/'
                 catalogue=fetcher(base+'catalog_latest.json');validate_snapshot(catalogue)
                 metadata=checked_metadata(fetcher(base+'metadata_latest.json'))
+                # Older commits may predate the optional run-status file.
+                try:refresh_status=fetcher(base+'refresh_status.json')
+                except urllib.error.HTTPError as exc:
+                    if exc.code!=404:raise
+                    refresh_status=None
+                if refresh_status is not None and (refresh_status.get('schema_version')!=1 or
+                        refresh_status.get('state') not in ('running','complete','failed')):
+                    refresh_status=None
                 sync_history_index(root,base,metadata.get('history_index'))
                 # Keep newer local/on-demand records even when the public commit is older.
                 merged=merge_metadata(load_metadata(root/'metadata_latest.json'),metadata)
                 existing=read_json(root/'catalog_latest.json',{})
-                if catalogue['observed_at']>=existing.get('observed_at',''):
-                    write_json(root/'catalog_latest.json',catalogue)
-                write_json(root/'metadata_latest.json',merged)
+                with data_read_lock:
+                    if catalogue['observed_at']>=existing.get('observed_at',''):
+                        write_json(root/'catalog_latest.json',catalogue)
+                    write_json(root/'metadata_latest.json',merged)
+                    if refresh_status is not None:write_json(root/'refresh_status.json',refresh_status)
             state.update(state='ok',sha=sha,synced_at=utcnow(),error='')
             write_json(state_path,state)
             return dict(state,updated=changed)
