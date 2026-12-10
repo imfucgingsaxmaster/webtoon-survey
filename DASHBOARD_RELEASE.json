@@ -61,8 +61,8 @@
       "sha256": "0c3ff9fb74eb02dbf881ec7a93361ed2be6498d4625eab6f6aad437003ef2521"
     },
     "radar.py": {
-      "bytes": 29866,
-      "sha256": "87173b665b78b584cdb33eca5131caf18001ce944aa590287af070b3b7942272"
+      "bytes": 30502,
+      "sha256": "0a20e1c96941ac1a83b5a48e3e06efa188f6385290dd4e1b60a1a0c956e9fe95"
     },
     "ranking_ui.py": {
       "bytes": 7152,
@@ -95,6 +95,6 @@
   },
   "kind": "webtoon-radar-dashboard",
   "schema_version": 1,
-  "source_commit": "45039d27bd0b0222dc29dc131165fe60423f44c2",
+  "source_commit": "84868269b4513342713de6ae2263dbda54b1acf9",
   "target_ref": "refs/heads/dashboard-runtime"
 }
