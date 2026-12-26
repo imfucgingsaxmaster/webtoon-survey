@@ -1,9 +1,10 @@
 {
   "schema_version": 1,
-  "state": "running",
+  "state": "complete",
   "refresh_since": "2026-12-26T06:02:04+00:00",
-  "updated_at": "2026-12-26T06:02:04+00:00",
+  "updated_at": "2026-12-26T07:42:57+00:00",
   "run_id": "51906452519",
-  "last_success_refresh_since": "2026-12-25T06:14:22+00:00",
-  "last_success_at": "2026-12-25T07:38:26+00:00"
+  "completed_at": "2026-12-26T07:42:57+00:00",
+  "last_success_refresh_since": "2026-12-26T06:02:04+00:00",
+  "last_success_at": "2026-12-26T07:42:57+00:00"
 }
